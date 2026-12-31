@@ -2,11 +2,27 @@
 
 从视频画面中提取硬字幕，导出带时间戳的 SRT 或 JSONL。适合字幕位置相对固定的影视、访谈和课程视频。Lite 只读取画面，不做语音转写或翻译。已有独立字幕轨时，建议直接导出原轨。
 
-Offline hard subtitle extraction for videos with a stable caption area. CPU and NVIDIA CUDA are supported. Model files are not bundled.
+Offline hard subtitle extraction for videos with a stable caption area. CPU and NVIDIA CUDA are supported. Portable builds include OCR models; the source checkout does not.
 
 [快速开始](#快速开始) · [技术路线](#技术路线) · [评测结果](#评测结果) · [局限与排查](#局限与排查)
 
 ## 快速开始
+
+### 便携包 · 不需要配置 Python
+
+**下载 v1.0.0**：[Windows x64](https://github.com/sssggghhh007/SubSpeechFlow-Lite/releases/download/v1.0.0/SubSpeechFlow-Lite-windows-x64.zip) · [Linux x64](https://github.com/sssggghhh007/SubSpeechFlow-Lite/releases/download/v1.0.0/SubSpeechFlow-Lite-linux-x64.tar.gz) · [Linux ARM64 / DGX Spark](https://github.com/sssggghhh007/SubSpeechFlow-Lite/releases/download/v1.0.0/SubSpeechFlow-Lite-linux-arm64.tar.gz) · [发行说明与校验和](https://github.com/sssggghhh007/SubSpeechFlow-Lite/releases/tag/v1.0.0)
+
+拿到便携包后请先**完整解压**。离线 CPU 版内置模型和解码库，默认输出同名 SRT，已有文件自动编号。GitHub 的 Source code 压缩包不含依赖，不能当作便携版使用。
+
+| 平台 | CPU | NVIDIA GPU |
+| --- | --- | --- |
+| Windows x64 | 拖入视频到 `start.cmd` | 拖到 `gpu.cmd`；自检用 `.\gpu.cmd --check` |
+| Linux x64 | `./start.sh --lang zh-Hans input.mp4` | `./gpu.sh --check` 后使用 `./gpu.sh --lang zh-Hans input.mp4` |
+| Linux ARM64 | `./start.sh --lang zh-Hans input.mp4` | 指定已有 CUDA 环境，见指南 |
+
+GPU 扩展仅 x64 提供自动安装，首次联网下载约 2 GB。默认 fast 模式的检测和通用识别应显示 `CUDAExecutionProvider`，韩语识别使用 CPU。视频解码独立配置。详见[GPU 启动与常见问题](portable/GUIDE.md)。
+
+### 从源码运行
 
 在仓库根目录使用 Python 3.10 或以上版本。建议使用独立虚拟环境，先用 CPU 跑通。
 
@@ -19,7 +35,7 @@ python -m lite --help
 
 ### 准备模型
 
-自行从可信来源准备与 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 对应的 ONNX 导出文件和识别字典。本仓库不包含权重，运行时不会自动下载。当前会初始化全部识别器，即使只处理一种语言也需备齐以下文件。
+源码 CLI 不会自动下载模型。可用 Python 3.11+ 和 curl 运行 `python portable/build.py ../lite-cache ../lite-dist` 构建三套便携包，下载文件会按锁定的 SHA-256 校验。也可直接将下方命令的 `--models models` 换成 `--models ../lite-cache/models`。若自行准备 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 的 ONNX 导出和字典，即使只处理一种语言也需备齐以下文件。
 
 ~~~text
 models/
