@@ -140,7 +140,7 @@ class OCR:
     def __init__(
         self, model_dir, device="cpu", *, batch_size=8, threads=4,
         det_max_side=1536, det_threshold=0.20, box_threshold=0.45,
-        rec_max_width=2048, cpu_reader=False,
+        rec_max_width=2048, cpu_reader=False, fast=False,
     ):
         import onnxruntime as ort
 
@@ -167,16 +167,21 @@ class OCR:
         opts.log_severity_level = 3
         self.device = "cpu"
         self.providers = {}
+        self.fast = bool(fast)
+        self._pools = {}
 
         def session(stem):
             path, _ = _model_files(model_dir, stem)
             source,nc=str(path),None
             use_gpu=want_cuda and not (cpu_reader and stem!=_DET)
+            if fast and stem == _REC["ko"]:
+                use_gpu = False
             if use_gpu and stem!=_DET:
                 try:
                     source,nc=_compact(path)
                 except ImportError:
-                    pass
+                    if fast:
+                        use_gpu = False
             providers = [(cuda, {"cudnn_conv_algo_search": "HEURISTIC"}), cpu] if use_gpu else [cpu]
             model = ort.InferenceSession(source, sess_options=opts, providers=providers)
             active = model.get_providers()
@@ -185,6 +190,15 @@ class OCR:
             if device == "cuda":
                 model.disable_fallback()
             self.providers[stem] = active
+            if fast and use_gpu and cuda in active and stem!=_DET and nc:
+                from .shapes import ShapePool
+                def make_session():
+                    new = ort.InferenceSession(source, sess_options=opts, providers=providers)
+                    if cuda not in new.get_providers():
+                        raise RuntimeError("CUDA session unavailable")
+                    new.disable_fallback()
+                    return new
+                self._pools[stem] = ShapePool(model, make_session)
             return model,nc
 
         self._det,_ = session(_DET)
@@ -233,9 +247,12 @@ class OCR:
         for offset in range(0,len(frames),batch):
             items=frames[offset:offset+batch]
             nchw=np.ascontiguousarray(np.stack([self._prepare(im) for im in items]))
+            if self.fast and len(items)<batch:
+                nchw=np.concatenate([nchw,np.repeat(nchw[-1:],batch-len(items),axis=0)])
             probs=self._det.run(None,{self._det_input:nchw})[0]
-            if len(probs)!=len(items):
+            if len(probs)!=len(nchw):
                 raise RuntimeError("Detector batch dimension mismatch")
+            probs=probs[:len(items)]
             for p,im in zip(probs,items):
                 result.append(_db_boxes(p[0],im.shape[:2],self.det_threshold,self.box_threshold))
         return result
@@ -245,6 +262,7 @@ class OCR:
         if lang not in _REC:
             raise ValueError(f"Unsupported language {lang!r}; choose from {', '.join(_REC)}")
         model, input_name, height, labels = self._rec[_REC[lang]]
+        pool = self._pools.get(_REC[lang])
         crops = list(crops)
         out = [("", 0.0)] * len(crops)
         by_width = {}
@@ -255,14 +273,18 @@ class OCR:
                 by_width.setdefault(bucket, []).append((i, image, width))
         for bucket, group in by_width.items():
             # Cap very wide batches, whose softmax tensor includes the entire dictionary.
-            step = min(self.batch_size, max(1, 4096 // bucket))
+            step = min(4 if pool else self.batch_size, max(1, 4096 // bucket))
             for begin in range(0, len(group), step):
                 batch = group[begin:begin + step]
-                tensor = np.zeros((len(batch), 3, height, bucket), dtype=np.float32)
-                for j, (_, line, width) in enumerate(batch):
-                    resized = cv2.resize(line, (width, height), interpolation=cv2.INTER_LINEAR)
-                    tensor[j, :, :, :width] = resized.transpose(2, 0, 1) * np.float32(2 / 255) - np.float32(1)
-                outputs = model.run(None, {input_name: tensor})
+                if self.fast:
+                    from .reader4 import _tensor
+                    tensor = _tensor(batch,height,bucket)
+                else:
+                    tensor = np.zeros((len(batch), 3, height, bucket), dtype=np.float32)
+                    for j, (_, line, width) in enumerate(batch):
+                        resized = cv2.resize(line, (width, height), interpolation=cv2.INTER_LINEAR)
+                        tensor[j, :, :, :width] = resized.transpose(2, 0, 1) * np.float32(2 / 255) - np.float32(1)
+                outputs = pool.run(input_name,tensor,step) if pool else model.run(None, {input_name: tensor})
                 decoded=_ctc(outputs[0],labels) if len(outputs)==1 else _decode(*outputs,labels)
                 for (i, _, _), result in zip(batch, decoded):
                     out[i] = result

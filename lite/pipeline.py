@@ -55,7 +55,13 @@ def extract(path,lang,ocr,*,rate=8,ffmpeg=None,roi=None,progress=None,
     info={}
     dur,auto,codec,w,h,badges,typical = probe(path,ocr,diagnostics=info)
     anchors=info.get("anchors",[])
-    cache=LineCache()
+    fast=getattr(ocr,"fast",False)
+    pools = getattr(ocr,"_pools",{})
+    cold = sum(p.cold_seconds for p in pools.values())
+    if fast:
+        from .reuse4 import LineCache as FastCache
+        from .sampling4 import select
+    cache=FastCache() if fast else LineCache()
     if roi is not None:
         badges,typical,anchors=[],0,[]
     x,y,r,b = roi or auto
@@ -63,31 +69,47 @@ def extract(path,lang,ocr,*,rate=8,ffmpeg=None,roi=None,progress=None,
         raise ValueError("Invalid region or rate")
     stats = dict(duration=dur,roi=[x,y,r,b],codec=codec,probes_s=perf_counter()-start,
                  samples=0,detected_frames=0,read_lines=0,anchors=anchors,typical=typical)
-    last = None
-    old_mask=None
+    stats.update(select_s=0.,det_s=0.,rec_s=0.,reader_wait_s=0.,input_wait_s=0.)
     obs = []
+    def recognize(crops):
+        stamp=perf_counter()
+        result=cache.recognize(ocr,crops,lang)
+        stats["rec_s"]+=perf_counter()-stamp
+        return result
     def consume(pending):
         future,groups,selected=pending
+        stamp=perf_counter()
         results=iter(future.result())
+        stats["reader_wait_s"]+=perf_counter()-stamp
         for times,boxes in zip(groups,selected):
             readings=[(*next(results),box) for box in boxes]
             obs.extend((t,readings) for t in times)
 
     pending=None
     with ThreadPoolExecutor(max_workers=1) as reader:
+      stamp=perf_counter()
       for batch in batches(path,(x,y,r,b),rate,codec,ffmpeg,stats):
+        stats["input_wait_s"]+=perf_counter()-stamp
+        stamp=perf_counter()
         groups, crops, images, selected = [], [], [], []
-        for t,gray in batch:
-            sig = signature(gray)
-            mask=stroke_mask(gray)
-            if groups and len(groups[-1])<6 and (similar(last,sig) or same_strokes(old_mask,mask)):
-                groups[-1].append(t)
-                continue
-            last = sig
-            old_mask=mask
-            images.append(gray)
-            groups.append([t])
-        for gray,raw in zip(images,ocr.detect_many(images)):
+        if fast:
+            groups,images=select(batch)
+        else:
+            for t,gray in batch:
+                sig = signature(gray)
+                mask=stroke_mask(gray)
+                if groups and len(groups[-1])<6 and (similar(last,sig) or same_strokes(old_mask,mask)):
+                    groups[-1].append(t)
+                    continue
+                last = sig
+                old_mask=mask
+                images.append(gray)
+                groups.append([t])
+        stats["select_s"]+=perf_counter()-stamp
+        stamp=perf_counter()
+        detections=ocr.detect_many(images)
+        stats["det_s"]+=perf_counter()-stamp
+        for gray,raw in zip(images,detections):
             raw=[q for q in raw if not any(
                 max(abs(a-v) for a,v in zip((q[0]+x,q[1]+y,q[2]+x,q[3]+y),k[:4]))
                 < max(5,.32*(k[3]-k[1])) for k in badges)]
@@ -101,12 +123,13 @@ def extract(path,lang,ocr,*,rate=8,ffmpeg=None,roi=None,progress=None,
                 crops.append(cv2.cvtColor(gray[top:bottom,left:right],cv2.COLOR_GRAY2BGR))
         if pending is not None:
             consume(pending)
-        pending=(reader.submit(cache.recognize,ocr,crops,lang),groups,selected)
+        pending=(reader.submit(recognize,crops),groups,selected)
         stats["detected_frames"]+=len(groups)
         stats["read_lines"]+=len(crops)
         stats["samples"]+=len(batch)
         if progress:
             progress(batch[-1][0],stats)
+        stamp=perf_counter()
       if pending is not None:
         consume(pending)
     if not obs or obs[-1][0]<dur-max(1.5,dur*.005):
@@ -121,5 +144,7 @@ def extract(path,lang,ocr,*,rate=8,ffmpeg=None,roi=None,progress=None,
     if cleanup:
         rows = refine_cues(rows, lang)
     stats["cleanup_s"] = perf_counter()-cleanup_start
+    stats["cold_shape_s"] = sum(p.cold_seconds for p in pools.values())-cold
+    stats["shape_sessions"] = sum(len(p.sessions) for p in pools.values())
     stats.update(elapsed=perf_counter()-start,cues=len(rows))
     return rows,stats
