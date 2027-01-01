@@ -1,5 +1,7 @@
 # SubSpeechFlow Lite · 便携版
 
+[English portable guide](GUIDE.en.md) · [English home](../README.en.md)
+
 ## 提取第一条字幕
 
 完整解压。Windows 10/11 x64 用短路径（例如 D:\Lite），将一个视频拖到 **start.cmd**，按提示选语言，直接回车为简中。也可双击后输入视频路径。Linux 请按 uname -m 选择 x86_64 → linux-x64、aarch64 → linux-arm64；推荐 Ubuntu 22.04/24.04，需 glibc ≥ 2.28、libstdc++，不适用于 Alpine。解压后在包目录运行：

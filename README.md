@@ -1,5 +1,7 @@
 # SubSpeechFlow Lite
 
+**[English documentation](README.en.md)** · [Portable GPU guide](portable/GUIDE.en.md)
+
 从视频画面中提取硬字幕，导出带时间戳的 SRT 或 JSONL。适合字幕位置相对固定的影视、访谈和课程视频。Lite 只读取画面，不做语音转写或翻译。已有独立字幕轨时，建议直接导出原轨。
 
 Offline hard subtitle extraction for videos with a stable caption area. CPU and NVIDIA CUDA are supported. Portable builds include OCR models; the source checkout does not.
